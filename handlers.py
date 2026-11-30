@@ -85,6 +85,8 @@ class BotHandlers:
         self.backups = backups
         self.username = username
         self._tasks: dict[int, asyncio.Task] = {}
+        self._queues: dict[int, asyncio.Queue[Message]] = {}
+        self._queue_locks: dict[int, asyncio.Lock] = {}
         self._seen: set[tuple[int, int]] = set()
         self._seen_order: deque[tuple[int, int]] = deque()
         self._rate: dict[int, deque[float]] = {}
@@ -114,38 +116,155 @@ class BotHandlers:
         if not self._remember(message):
             return
         self.handled += 1
-
         text = (message.text or "").strip()
-        caption = (message.caption or "").strip()
         if not text and not any((message.document, message.photo, message.voice, message.audio)):
             return
 
-        if self._maintenance:
-            await self._reply(message, "⏳ در حال بازگردانی اطلاعات؛ چند لحظه صبر کن.")
-            return
+        chat_id = message.chat.id
+        # Serialize intake with /reset: a message arriving while reset cancels
+        # its worker must be queued after the reset, not silently lost.
+        lock = self._queue_locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            if self._maintenance:
+                await self._reply(message, "⏳ در حال بازگردانی اطلاعات؛ چند لحظه صبر کن.")
+                return
 
-        if text.startswith("/"):
-            await self._command(client, message, text)
-            return
+            if self._is_reset_command(text):
+                await self._cancel(chat_id)
+                await self._command(client, message, text)
+                return
 
-        user_id = message.from_user.id
-        allowed, warn = self._rate_check(user_id)
-        if not allowed:
-            if warn:
-                await self._reply(message, RATE_WARNING)
-            return
+            if not text.startswith("/"):
+                allowed, warn = self._rate_check(message.from_user.id)
+                if not allowed:
+                    if warn:
+                        await self._reply(message, RATE_WARNING)
+                    return
 
-        await self._cancel(message.chat.id)
-        cleaned = self._strip_mention(text) if text else ""
-        if text and not cleaned:
-            return
-        task = asyncio.create_task(self._respond(client, message, cleaned, caption))
-        self._tasks[message.chat.id] = task
-        task.add_done_callback(
-            lambda t, cid=message.chat.id: self._tasks.pop(cid, None)
-            if self._tasks.get(cid) is t
-            else None
+            queue = self._queues.setdefault(chat_id, asyncio.Queue())
+            queue.put_nowait(message)
+            task = self._tasks.get(chat_id)
+            if task is None or task.done():
+                task = asyncio.create_task(self._process_queue(client, chat_id))
+                self._tasks[chat_id] = task
+                task.add_done_callback(
+                    lambda finished, cid=chat_id: self._queue_worker_done(cid, finished)
+                )
+
+    @staticmethod
+    def _is_reset_command(text: str) -> bool:
+        parts = text.split(maxsplit=1)
+        if not parts:
+            return False
+        command = parts[0].split("@", 1)[0].lower()
+        return command == "/reset"
+
+    @staticmethod
+    def _can_batch(message: Message) -> bool:
+        """Only combine ordinary, standalone text—not commands, media, or replies."""
+        return bool(
+            (message.text or "").strip()
+            and not (message.text or "").lstrip().startswith("/")
+            and not (message.caption or "").strip()
+            and not any(
+                media is not None
+                for media in (message.document, message.photo, message.voice, message.audio)
+            )
+            and getattr(message, "reply_to_message", None) is None
         )
+
+    async def _process_queue(self, client: Client, chat_id: int) -> None:
+        """Process one chat in order; briefly collect adjacent standalone texts."""
+        queue = self._queues[chat_id]
+        deferred: Message | None = None
+
+        while True:
+            if deferred is not None:
+                message, deferred = deferred, None
+            else:
+                try:
+                    message = await asyncio.wait_for(
+                        queue.get(), timeout=config.MESSAGE_DEBOUNCE_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    return
+
+            batch = [message]
+            batch_chars = len((message.text or "").strip())
+            if self._can_batch(message):
+                for _ in range(config.MESSAGE_BATCH_MAX_MESSAGES - 1):
+                    try:
+                        following = await asyncio.wait_for(
+                            queue.get(), timeout=config.MESSAGE_DEBOUNCE_SECONDS
+                        )
+                    except asyncio.TimeoutError:
+                        break
+
+                    following_text = (following.text or "").strip()
+                    added_chars = batch_chars + len(following_text) + 2
+                    if (
+                        not self._can_batch(following)
+                        or added_chars > config.MESSAGE_BATCH_MAX_CHARS
+                    ):
+                        deferred = following
+                        break
+
+                    batch.append(following)
+                    batch_chars = added_chars
+
+            try:
+                if message.text and message.text.strip().startswith("/"):
+                    await self._command(client, message, message.text.strip())
+                    continue
+
+                parts = [
+                    self._strip_mention(item.text.strip())
+                    for item in batch
+                    if (item.text or "").strip()
+                ]
+                text = "\n\n".join(part for part in parts if part)
+                # Keep all inputs, including a mention-only message, rather than
+                # silently consuming them if there is nothing left to answer.
+                if not text and self._can_batch(message):
+                    continue
+                await self._respond(
+                    client, batch[-1], text, (batch[-1].caption or "").strip()
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("queued message failed in chat %s", chat_id)
+                await self._reply(batch[-1], "⚠️ پیام پردازش نشد. دوباره بفرست.")
+
+    def _queue_worker_done(self, chat_id: int, task: asyncio.Task) -> None:
+        lock = self._queue_locks.get(chat_id)
+        if lock is None:
+            lock = self._queue_locks.setdefault(chat_id, asyncio.Lock())
+        asyncio.ensure_future(self._queue_worker_done_locked(chat_id, task, lock))
+
+    async def _queue_worker_done_locked(self, chat_id: int, task: asyncio.Task, lock: asyncio.Lock) -> None:
+        async with lock:
+            if self._tasks.get(chat_id) is not task:
+                return
+            self._tasks.pop(chat_id, None)
+            if task.cancelled():
+                return
+            error = task.exception()
+            if error is not None:
+                log.error(
+                    "message queue stopped unexpectedly in chat %s",
+                    chat_id,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
+            queue = self._queues.get(chat_id)
+            if queue is None or queue.empty():
+                self._queues.pop(chat_id, None)
+                return
+            replacement = asyncio.create_task(self._process_queue(self.client, chat_id))
+            self._tasks[chat_id] = replacement
+            replacement.add_done_callback(
+                lambda finished, cid=chat_id: self._queue_worker_done(cid, finished)
+            )
 
     def _eligible(self, message: Message) -> bool:
         if message.chat.type != ChatType.PRIVATE:
@@ -648,6 +767,10 @@ class BotHandlers:
 
     async def _cancel(self, chat_id: int) -> None:
         task = self._tasks.pop(chat_id, None)
+        queue = self._queues.pop(chat_id, None)
+        if queue is not None:
+            while not queue.empty():
+                queue.get_nowait()
         if task and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -655,6 +778,7 @@ class BotHandlers:
     async def _cancel_all(self) -> None:
         tasks = [task for task in self._tasks.values() if not task.done()]
         self._tasks.clear()
+        self._queues.clear()
         for task in tasks:
             task.cancel()
         if tasks:
@@ -670,7 +794,6 @@ class BotHandlers:
         if command in ("start", "help"):
             await self._reply(message, USER_HELP + (ADMIN_HELP if is_admin else ""))
         elif command == "reset":
-            await self._cancel(message.chat.id)
             self.memory.clear(message.chat.id)
             await self._reply(message, "🧹 حافظهٔ این گفتگو پاک شد.")
         elif command == "id":
