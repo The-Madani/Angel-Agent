@@ -190,64 +190,72 @@ class BotHandlers:
         queue = self._queues[chat_id]
         deferred: Message | None = None
 
-        while True:
-            if deferred is not None:
-                message, deferred = deferred, None
-            else:
-                try:
-                    message = await asyncio.wait_for(
-                        queue.get(), timeout=config.MESSAGE_DEBOUNCE_SECONDS
-                    )
-                except asyncio.TimeoutError:
-                    return
-
-            batch = [message]
-            batch_chars = len((message.text or "").strip())
-            if self._can_batch(message):
-                for _ in range(config.MESSAGE_BATCH_MAX_MESSAGES - 1):
+        try:
+            while True:
+                if deferred is not None:
+                    message, deferred = deferred, None
+                else:
                     try:
-                        following = await asyncio.wait_for(
+                        message = await asyncio.wait_for(
                             queue.get(), timeout=config.MESSAGE_DEBOUNCE_SECONDS
                         )
                     except asyncio.TimeoutError:
-                        break
+                        return
 
-                    following_text = (following.text or "").strip()
-                    added_chars = batch_chars + len(following_text) + 2
-                    if (
-                        not self._can_batch(following)
-                        or added_chars > config.MESSAGE_BATCH_MAX_CHARS
-                    ):
-                        deferred = following
-                        break
+                batch = [message]
+                batch_chars = len((message.text or "").strip())
+                if self._can_batch(message):
+                    for _ in range(config.MESSAGE_BATCH_MAX_MESSAGES - 1):
+                        try:
+                            following = await asyncio.wait_for(
+                                queue.get(), timeout=config.MESSAGE_DEBOUNCE_SECONDS
+                            )
+                        except asyncio.TimeoutError:
+                            break
 
-                    batch.append(following)
-                    batch_chars = added_chars
+                        following_text = (following.text or "").strip()
+                        added_chars = batch_chars + len(following_text) + 2
+                        if (
+                            not self._can_batch(following)
+                            or added_chars > config.MESSAGE_BATCH_MAX_CHARS
+                        ):
+                            deferred = following
+                            break
 
-            try:
-                if message.text and message.text.strip().startswith("/"):
-                    await self._command(client, message, message.text.strip())
-                    continue
+                        batch.append(following)
+                        batch_chars = added_chars
 
-                parts = [
-                    self._strip_mention(item.text.strip())
-                    for item in batch
-                    if (item.text or "").strip()
-                ]
-                text = "\n\n".join(part for part in parts if part)
-                # Keep all inputs, including a mention-only message, rather than
-                # silently consuming them if there is nothing left to answer.
-                if not text and self._can_batch(message):
-                    continue
-                await self._respond(
-                    client, batch[-1], text, (batch[-1].caption or "").strip()
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("queued message failed in chat %s", chat_id)
-                await self._reply(batch[-1], "⚠️ پیام پردازش نشد. دوباره بفرست.")
+                try:
+                    if message.text and message.text.strip().startswith("/"):
+                        await self._command(client, message, message.text.strip())
+                        continue
 
+                    parts = [
+                        self._strip_mention(item.text.strip())
+                        for item in batch
+                        if (item.text or "").strip()
+                    ]
+                    text = "\n\n".join(part for part in parts if part)
+                    # Keep all inputs, including a mention-only message, rather than
+                    # silently consuming them if there is nothing left to answer.
+                    if not text and self._can_batch(message):
+                        continue
+                    await self._respond(
+                        client, batch[-1], text, (batch[-1].caption or "").strip()
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("queued message failed in chat %s", chat_id)
+                    await self._reply(batch[-1], "⚠️ پیام پردازش نشد. دوباره بفرست.")
+
+        except asyncio.CancelledError:
+            if deferred is not None:
+                try:
+                    self._queues.setdefault(chat_id, asyncio.Queue()).put_nowait(deferred)
+                except Exception:
+                    pass
+            raise
     def _queue_worker_done(self, chat_id: int, task: asyncio.Task) -> None:
         lock = self._queue_locks.get(chat_id)
         if lock is None:
