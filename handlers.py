@@ -32,7 +32,7 @@ log = logging.getLogger(__name__)
 USER_HELP = """👋 سلام!
 هر سؤالی داری همین‌جا بپرس، جواب می‌دم.
 
-می‌تونی فایل هم بفرستی: PDF، Word، Excel، PowerPoint، فایل متنی/کد و عکس.
+می‌تونی فایل هم بفرستی: PDF، Word، Excel، PowerPoint، فایل متنی/کد، عکس و استیکر.
 ویس یا فایل صوتی هم بفرست؛ حرفت رو به متن تبدیل می‌کنم و جواب می‌دم.
 اسمش رو هم بنویس چی می‌خوای (مثلاً «خلاصه‌ش کن»).
 اگه روی یک پیام (مال خودت یا من) ریپلای کنی، همون پیام رو هم می‌بینم.
@@ -117,7 +117,13 @@ class BotHandlers:
             return
         self.handled += 1
         text = (message.text or "").strip()
-        if not text and not any((message.document, message.photo, message.voice, message.audio)):
+        if not text and not any((
+            message.document,
+            message.photo,
+            message.voice,
+            message.audio,
+            getattr(message, "sticker", None),
+        )):
             return
 
         chat_id = message.chat.id
@@ -168,7 +174,13 @@ class BotHandlers:
             and not (message.caption or "").strip()
             and not any(
                 media is not None
-                for media in (message.document, message.photo, message.voice, message.audio)
+                for media in (
+                    message.document,
+                    message.photo,
+                    message.voice,
+                    message.audio,
+                    getattr(message, "sticker", None),
+                )
             )
             and getattr(message, "reply_to_message", None) is None
         )
@@ -277,7 +289,14 @@ class BotHandlers:
         if message.sender_chat is not None or message.via_bot is not None:
             return False
         return bool((message.text or "").strip()) or any(
-            media is not None for media in (message.document, message.photo, message.voice, message.audio)
+            media is not None
+            for media in (
+                message.document,
+                message.photo,
+                message.voice,
+                message.audio,
+                getattr(message, "sticker", None),
+            )
         )
 
     def _remember(self, message: Message) -> bool:
@@ -317,6 +336,7 @@ class BotHandlers:
         attachment: list[dict] = []
         stored: str | None = None
         streamer: TelegramStreamer | None = None
+        sticker = getattr(message, "sticker", None)
 
         if self._audio_media(message) is not None:
             streamer = TelegramStreamer(client, message.chat.id)
@@ -347,6 +367,26 @@ class BotHandlers:
             question = text or caption or "این عکس رو ببین و بگو چی توش هست."
             stored = f"[عکس] {question}"
             text = question
+        elif sticker is not None:
+            is_video = bool(getattr(sticker, "is_video", False))
+            is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+            sticker_context = self._sticker_context(sticker, animated=is_animated)
+            question = text or caption or "این استیکر رو ببین و بگو چی توشه."
+
+            if is_animated:
+                text = (
+                    f"{question}\n\n[{sticker_context}؛ تصویر این استیکر متحرک "
+                    "در دسترس نیست. بر اساس emoji و نام مجموعه، محتوای تصویر را حدس نزن.]"
+                )
+            else:
+                raw = await self._sticker_bytes(client, message)
+                if raw is None:
+                    return
+                attachment.append(self._image_part(raw))
+                text = f"{question}\n\n[اطلاعات استیکر: {sticker_context}]"
+
+            image_note = "؛ تصویر قابل‌خواندن نیست" if is_animated else ""
+            stored = f"[{sticker_context}{image_note}] {question}"
 
         if not text.strip():
             return
@@ -391,6 +431,17 @@ class BotHandlers:
             if raw:
                 images.append(self._image_part(raw))
                 body = (body + "\n\n" if body else "") + "[عکس]"
+        elif (sticker := getattr(quoted, "sticker", None)) is not None:
+            is_video = bool(getattr(sticker, "is_video", False))
+            is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+            sticker_context = self._sticker_context(sticker, animated=is_animated)
+            if not is_animated:
+                raw = await self._sticker_bytes(client, quoted, report=False)
+                if raw:
+                    images.append(self._image_part(raw))
+            image_note = "؛ تصویر استیکر متحرک در دسترس نیست" if is_animated else ""
+            sticker_text = f"[{sticker_context}{image_note}]"
+            body = (body + "\n\n" if body else "") + sticker_text
 
         body = body[:QUOTE_MAX_CHARS].strip()
         if not body and not images:
@@ -536,6 +587,58 @@ class BotHandlers:
         except files.FileError as exc:
             if report:
                 await self._reply(message, f"⚠️ {exc}")
+            return None
+
+    @staticmethod
+    def _sticker_context(sticker, *, animated: bool = False) -> str:
+        """Build short, useful sticker metadata for both prompts and history."""
+        details = ["استیکر متحرک" if animated else "استیکر"]
+        emoji = str(getattr(sticker, "emoji", None) or "").strip()[:32]
+        set_name = str(getattr(sticker, "set_name", None) or "").strip()[:128]
+        if emoji:
+            details.append(f"ایموجی: {emoji}")
+        if set_name:
+            details.append(f"مجموعه: {set_name}")
+        return "، ".join(details)
+
+    async def _sticker_bytes(
+        self, client: Client, message: Message, *, report: bool = True
+    ) -> bytes | None:
+        """Download and render a sticker as a bounded JPEG for image input."""
+        sticker = message.sticker
+        is_video = bool(getattr(sticker, "is_video", False))
+        is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+        if is_animated:
+            return None
+
+        suffix = ".webm" if is_video else ".webp"
+        if (getattr(sticker, "file_size", None) or 0) > files.MAX_FILE_BYTES:
+            if report:
+                await self._reply(message, "⚠️ استیکر از حد مجاز بزرگ‌تر است.")
+            return None
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / f"sticker{suffix}"
+                downloaded = await client.download_media(message, file_name=str(path))
+                if not downloaded:
+                    raise files.FileError("فایل استیکر دانلود نشد.")
+                downloaded_path = Path(downloaded)
+                size = await asyncio.to_thread(lambda: downloaded_path.stat().st_size)
+                if size > files.MAX_FILE_BYTES:
+                    raise files.FileError("استیکر از حد مجاز بزرگ‌تر است.")
+                raw = await asyncio.to_thread(downloaded_path.read_bytes)
+                return await asyncio.to_thread(
+                    files.sticker_to_image, raw, is_animated, is_video
+                )
+        except files.FileError as exc:
+            if report:
+                await self._reply(message, f"⚠️ {exc}")
+            return None
+        except Exception:
+            log.exception("processing sticker failed in chat %s", message.chat.id)
+            if report:
+                await self._reply(message, "⚠️ خواندن استیکر نشد. یه بار دیگه بفرست.")
             return None
 
     @staticmethod

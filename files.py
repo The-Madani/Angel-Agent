@@ -6,6 +6,7 @@ import io
 import html
 import mimetypes
 import re
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -276,31 +277,36 @@ def pdf_to_images(path: Path, max_pages: int = 6, scale: float = 2.0) -> list[by
     return images
 
 
-def optimize_image(raw: bytes) -> bytes:
-    """Resize/compress a Telegram image before embedding it as base64."""
-    if len(raw) <= config.IMAGE_MAX_BYTES:
-        try:
-            from PIL import Image
-
-            with Image.open(io.BytesIO(raw)) as image:
-                if max(image.size) <= config.IMAGE_MAX_DIM:
-                    return raw
-        except Exception:
-            return raw
-
+def optimize_image(raw: bytes, *, force_jpeg: bool = False) -> bytes:
+    """Resize/compress an image; optionally normalize it to JPEG."""
+    image = None
     try:
         from PIL import Image
 
-        with Image.open(io.BytesIO(raw)) as image:
-            if image.width * image.height > 60_000_000:
+        with Image.open(io.BytesIO(raw)) as source:
+            if source.width * source.height > 60_000_000:
                 raise FileError("ابعاد تصویر برای پردازش بیش از حد بزرگ است.")
-            if image.mode in ("RGBA", "LA"):
-                background = Image.new("RGB", image.size, "white")
-                alpha = image.getchannel("A")
-                background.paste(image, mask=alpha)
-                image = background
+
+            if (
+                len(raw) <= config.IMAGE_MAX_BYTES
+                and max(source.size) <= config.IMAGE_MAX_DIM
+                and (not force_jpeg or source.format in ("JPEG", "MPO"))
+            ):
+                return raw
+
+            if "A" in source.getbands() or "transparency" in source.info:
+                rgba = source.convert("RGBA")
+                try:
+                    image = Image.new("RGB", source.size, "white")
+                    alpha = rgba.getchannel("A")
+                    try:
+                        image.paste(rgba, mask=alpha)
+                    finally:
+                        alpha.close()
+                finally:
+                    rgba.close()
             else:
-                image = image.convert("RGB")
+                image = source.convert("RGB")
             image.thumbnail((config.IMAGE_MAX_DIM, config.IMAGE_MAX_DIM))
 
             encoded = raw
@@ -313,5 +319,69 @@ def optimize_image(raw: bytes) -> bytes:
             return encoded
     except FileError:
         raise
-    except Exception:
+    except Exception as exc:
+        if force_jpeg:
+            raise FileError("تصویر استیکر معتبر نیست یا به JPEG تبدیل نشد.") from exc
         return raw
+    finally:
+        if image is not None:
+            image.close()
+
+
+def sticker_to_image(raw: bytes, animated: bool, video: bool) -> bytes:
+    """Render a static/video sticker as bounded JPEG bytes for vision models."""
+    if not raw:
+        raise FileError("فایل استیکر خالی است.")
+    if len(raw) > MAX_FILE_BYTES:
+        raise FileError("استیکر از حد مجاز بزرگ‌تر است.")
+    if animated and not video:
+        raise FileError("استیکر متحرک است و تصویر ثابت برای پردازش ندارد.")
+
+    if video:
+        scale = (
+            "scale=w='min(1024,iw)':h='min(1024,ih)':"
+            "force_original_aspect_ratio=decrease,format=rgba"
+        )
+        try:
+            result = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-threads",
+                    "1",
+                    "-filter_threads",
+                    "1",
+                    "-protocol_whitelist",
+                    "pipe",
+                    "-i",
+                    "pipe:0",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    scale,
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                ],
+                input=raw,
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+        except FileNotFoundError as exc:
+            raise FileError("تبدیل استیکر ویدیویی ممکن نیست؛ ffmpeg نصب نیست.") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise FileError("تبدیل استیکر ویدیویی بیش از حد طول کشید.") from exc
+        except OSError as exc:
+            raise FileError("استیکر ویدیویی تبدیل نشد.") from exc
+
+        if result.returncode or not result.stdout:
+            raise FileError("فریم تصویر استیکر ویدیویی استخراج نشد.")
+        raw = result.stdout
+
+    return optimize_image(raw, force_jpeg=True)
