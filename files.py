@@ -141,7 +141,14 @@ def _xlsx(path: Path) -> str:
                         except (ValueError, IndexError):
                             cells.append(value.group(1))
                     elif inline:
-                        cells.append("".join(_unescape(t) for t in re.findall(r"<t[^>]*>(.*?)</t>", inline.group(1), re.S)))
+                        cells.append(
+                            "".join(
+                                _unescape(t)
+                                for t in re.findall(
+                                    r"<t[^>]*>(.*?)</t>", inline.group(1), re.S
+                                )
+                            )
+                        )
                     elif value:
                         cells.append(_unescape(value.group(1)))
                     else:

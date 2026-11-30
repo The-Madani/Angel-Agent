@@ -12,6 +12,7 @@ import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Protocol
 
 from pyrogram import Client, filters
 from pyrogram.enums import ChatType
@@ -65,6 +66,21 @@ TOOL_RESULT_MAX = min(
     config.TOOL_RESULT_MAX_CHARS, max(2_000, config.CONTEXT_MAX_CHARS // 4)
 )
 TOOL_TZ = timezone(timedelta(hours=3, minutes=30), "Asia/Tehran")
+
+
+class StickerData(Protocol):
+    """Sticker metadata used to prepare image input and conversation context."""
+
+    emoji: str | None
+    set_name: str | None
+    is_animated: bool
+    is_video: bool
+    file_size: int | None
+
+
+def _media_file_size(media: object | None) -> int:
+    """Return the reported media size, or zero when it is unavailable."""
+    return getattr(media, "file_size", None) or 0
 
 
 class BotHandlers:
@@ -344,7 +360,7 @@ class BotHandlers:
         attachment: list[dict] = []
         stored: str | None = None
         streamer: TelegramStreamer | None = None
-        sticker = getattr(message, "sticker", None)
+        sticker: StickerData | None = getattr(message, "sticker", None)
 
         if self._audio_media(message) is not None:
             streamer = TelegramStreamer(client, message.chat.id)
@@ -376,8 +392,8 @@ class BotHandlers:
             stored = f"[عکس] {question}"
             text = question
         elif sticker is not None:
-            is_video = bool(getattr(sticker, "is_video", False))
-            is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+            is_video = sticker.is_video
+            is_animated = sticker.is_animated and not is_video
             sticker_context = self._sticker_context(sticker, animated=is_animated)
             question = text or caption or "این استیکر رو ببین و بگو چی توشه."
 
@@ -423,6 +439,7 @@ class BotHandlers:
         label = "پیام خودم" if is_bot else "پیام خودت"
         body = (quoted.text or quoted.caption or "").strip()
         images: list[dict] = []
+        sticker: StickerData | None = getattr(quoted, "sticker", None)
 
         if self._audio_media(quoted) is not None:
             transcript = await self._audio_text(client, quoted, report=False)
@@ -439,9 +456,9 @@ class BotHandlers:
             if raw:
                 images.append(self._image_part(raw))
                 body = (body + "\n\n" if body else "") + "[عکس]"
-        elif (sticker := getattr(quoted, "sticker", None)) is not None:
-            is_video = bool(getattr(sticker, "is_video", False))
-            is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+        elif sticker is not None:
+            is_video = sticker.is_video
+            is_animated = sticker.is_animated and not is_video
             sticker_context = self._sticker_context(sticker, animated=is_animated)
             if not is_animated:
                 raw = await self._sticker_bytes(client, quoted, report=False)
@@ -462,7 +479,7 @@ class BotHandlers:
         """Return (filename, extracted text, image parts)."""
         document = message.document
         name = document.file_name or "file"
-        size = document.file_size or 0
+        size = _media_file_size(document)
         if size > files.MAX_FILE_BYTES:
             if report:
                 await self._reply(message, "⚠️ فایل بزرگ‌تر از ۲۰ مگابایته و تلگرام اجازهٔ دانلودش رو نمی‌ده.")
@@ -534,7 +551,7 @@ class BotHandlers:
         if media is None:
             return None
         try:
-            if (media.file_size or 0) > config.AUDIO_MAX_BYTES:
+            if _media_file_size(media) > config.AUDIO_MAX_BYTES:
                 limit_mb = config.AUDIO_MAX_BYTES / (1024 * 1024)
                 raise files.FileError(f"حجم فایل صوتی بیشتر از {limit_mb:g} مگابایت است؛ فایل کوتاه‌تری بفرست.")
             mime_type = media.mime_type or ""
@@ -566,16 +583,49 @@ class BotHandlers:
                 await self._reply(message, f"⚠️ {error}")
         return None
 
+    async def _download_media_bytes(
+        self,
+        client: Client,
+        message: Message,
+        *,
+        media: object | None,
+        filename: str,
+        label: str,
+    ) -> bytes:
+        """Download bounded media bytes and remove the temporary file."""
+        limit = files.MAX_FILE_BYTES
+        too_large = f"{label} از حد مجاز بزرگ‌تر است."
+        if _media_file_size(media) > limit:
+            raise files.FileError(too_large)
+
+        def read_bytes(path: Path) -> bytes:
+            if path.stat().st_size > limit:
+                raise files.FileError(too_large)
+            with path.open("rb") as downloaded_file:
+                raw = downloaded_file.read(limit + 1)
+            if len(raw) > limit:
+                raise files.FileError(too_large)
+            return raw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / self._safe_name(filename)
+            downloaded = await client.download_media(message, file_name=str(path))
+            if not downloaded:
+                raise files.FileError(f"{label} دانلود نشد.")
+            return await asyncio.to_thread(read_bytes, Path(downloaded))
+
     async def _photo_bytes(
         self, client: Client, message: Message, *, report: bool = True
     ) -> bytes | None:
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "photo.jpg"
-                downloaded = await client.download_media(message, file_name=str(path))
-                if not downloaded:
-                    raise files.FileError("عکس دانلود نشد.")
-                raw = await asyncio.to_thread(Path(downloaded).read_bytes)
+            raw = await self._download_media_bytes(
+                client,
+                message,
+                media=message.photo,
+                filename="photo.jpg",
+                label="عکس",
+            )
+            return await asyncio.to_thread(files.optimize_image, raw)
         except files.FileError as exc:
             if report:
                 await self._reply(message, f"⚠️ {exc}")
@@ -586,23 +636,12 @@ class BotHandlers:
                 await self._reply(message, "⚠️ عکس دانلود نشد. یه بار دیگه بفرست.")
             return None
 
-        if len(raw) > files.MAX_FILE_BYTES:
-            if report:
-                await self._reply(message, "⚠️ عکس خیلی بزرگه.")
-            return None
-        try:
-            return await asyncio.to_thread(files.optimize_image, raw)
-        except files.FileError as exc:
-            if report:
-                await self._reply(message, f"⚠️ {exc}")
-            return None
-
     @staticmethod
-    def _sticker_context(sticker, *, animated: bool = False) -> str:
+    def _sticker_context(sticker: StickerData, *, animated: bool = False) -> str:
         """Build short, useful sticker metadata for both prompts and history."""
         details = ["استیکر متحرک" if animated else "استیکر"]
-        emoji = str(getattr(sticker, "emoji", None) or "").strip()[:32]
-        set_name = str(getattr(sticker, "set_name", None) or "").strip()[:128]
+        emoji = (sticker.emoji or "").strip()[:32]
+        set_name = (sticker.set_name or "").strip()[:128]
         if emoji:
             details.append(f"ایموجی: {emoji}")
         if set_name:
@@ -613,32 +652,26 @@ class BotHandlers:
         self, client: Client, message: Message, *, report: bool = True
     ) -> bytes | None:
         """Download and render a sticker as a bounded JPEG for image input."""
-        sticker = message.sticker
-        is_video = bool(getattr(sticker, "is_video", False))
-        is_animated = bool(getattr(sticker, "is_animated", False)) and not is_video
+        sticker: StickerData | None = getattr(message, "sticker", None)
+        if sticker is None:
+            return None
+        is_video = sticker.is_video
+        is_animated = sticker.is_animated and not is_video
         if is_animated:
             return None
 
         suffix = ".webm" if is_video else ".webp"
-        if (getattr(sticker, "file_size", None) or 0) > files.MAX_FILE_BYTES:
-            if report:
-                await self._reply(message, "⚠️ استیکر از حد مجاز بزرگ‌تر است.")
-            return None
-
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / f"sticker{suffix}"
-                downloaded = await client.download_media(message, file_name=str(path))
-                if not downloaded:
-                    raise files.FileError("فایل استیکر دانلود نشد.")
-                downloaded_path = Path(downloaded)
-                size = await asyncio.to_thread(lambda: downloaded_path.stat().st_size)
-                if size > files.MAX_FILE_BYTES:
-                    raise files.FileError("استیکر از حد مجاز بزرگ‌تر است.")
-                raw = await asyncio.to_thread(downloaded_path.read_bytes)
-                return await asyncio.to_thread(
-                    files.sticker_to_image, raw, is_animated, is_video
-                )
+            raw = await self._download_media_bytes(
+                client,
+                message,
+                media=sticker,
+                filename=f"sticker{suffix}",
+                label="استیکر",
+            )
+            return await asyncio.to_thread(
+                files.sticker_to_image, raw, is_animated, is_video
+            )
         except files.FileError as exc:
             if report:
                 await self._reply(message, f"⚠️ {exc}")

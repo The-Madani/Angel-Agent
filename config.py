@@ -158,7 +158,11 @@ TOOL_RESULT_MAX_CHARS = max(2_000, _int("TOOL_RESULT_MAX_CHARS", 6_000))
 # Telegram accepts 20 MB downloads, but vision requests need much smaller,
 # predictable payloads. These limits also protect the worker from pathological
 # PDFs with huge page dimensions.
-MAX_FILE_BYTES = max(1_024 * 1_024, _int("MAX_FILE_BYTES", 20 * 1024 * 1024))
+MAX_FILE_BYTES_HARD_LIMIT = 20 * 1024 * 1024
+MAX_FILE_BYTES = min(
+    MAX_FILE_BYTES_HARD_LIMIT,
+    max(1_024 * 1_024, _int("MAX_FILE_BYTES", MAX_FILE_BYTES_HARD_LIMIT)),
+)
 AUDIO_MAX_BYTES = max(
     1_024 * 1_024,
     min(MAX_FILE_BYTES, 20 * 1024 * 1024, _int("AUDIO_MAX_BYTES", 20 * 1024 * 1024)),
