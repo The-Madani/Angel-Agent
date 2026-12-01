@@ -72,6 +72,25 @@ class Memory:
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(sent, due_at);
+            CREATE TABLE IF NOT EXISTS guest_chats (
+                chat_id    INTEGER PRIMARY KEY,
+                user_low   INTEGER NOT NULL,
+                user_high  INTEGER NOT NULL,
+                UNIQUE (user_low, user_high)
+            );
+            CREATE TABLE IF NOT EXISTS guest_replies (
+                chat_id             INTEGER NOT NULL,
+                viewer_id           INTEGER NOT NULL,
+                message_id          INTEGER NOT NULL,
+                reply_to_message_id INTEGER,
+                role                TEXT NOT NULL,
+                author              TEXT NOT NULL,
+                content             TEXT NOT NULL,
+                created_at          INTEGER NOT NULL,
+                PRIMARY KEY (chat_id, viewer_id, message_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_guest_replies_parent
+                ON guest_replies(chat_id, viewer_id, reply_to_message_id);
             """
         )
         columns = {row[1] for row in self.db.execute("PRAGMA table_info(reminders)")}
@@ -80,6 +99,107 @@ class Memory:
                 "ALTER TABLE reminders ADD COLUMN repeat_minutes INTEGER NOT NULL DEFAULT 0"
             )
         self.db.commit()
+
+    # ------------------------------------------------------------ guest chats
+    def has_chat(self, chat_id: int) -> bool:
+        """Look up an existing personal memory without creating one."""
+        for table in ("chats", "messages", "archived_messages", "facts", "reminders"):
+            row = self.db.execute(
+                f"SELECT 1 FROM {table} WHERE chat_id = ? LIMIT 1", (chat_id,)
+            ).fetchone()
+            if row:
+                return True
+        return False
+
+    def guest_chat(self, user_id: int, peer_id: int) -> int:
+        """One persistent memory for a private pair, independent of who calls."""
+        if user_id <= 0 or peer_id <= 0 or user_id == peer_id:
+            raise ValueError("a guest chat needs two distinct users")
+        low, high = sorted((user_id, peer_id))
+        with self.db:
+            row = self.db.execute(
+                "SELECT chat_id FROM guest_chats WHERE user_low = ? AND user_high = ?",
+                (low, high),
+            ).fetchone()
+            if row:
+                return int(row[0])
+            # This range is outside Telegram user/group/channel IDs. The ID is
+            # storage-only: it must never be passed to Telegram's send methods.
+            row = self.db.execute(
+                "SELECT MIN(chat_id) FROM chats WHERE chat_id <= ?", (-(1 << 62),)
+            ).fetchone()
+            chat_id = int(row[0]) - 1 if row and row[0] is not None else -(1 << 62)
+            self.db.execute(
+                "INSERT INTO chats (chat_id, created_at) VALUES (?, ?)",
+                (chat_id, int(time.time())),
+            )
+            self.db.execute(
+                "INSERT INTO guest_chats (chat_id, user_low, user_high) VALUES (?, ?, ?)",
+                (chat_id, low, high),
+            )
+        return chat_id
+
+    def remember_guest_reply(
+        self, chat_id: int, viewer_id: int, message_id: int,
+        reply_to_message_id: int | None, role: str, author: str, content: str,
+        created_at: int,
+    ) -> None:
+        """Keep reply edges after rolling history has been summarized.
+
+        Telegram private-message IDs belong to a user's view of a conversation;
+        opposite participants' IDs must not overwrite one another.
+        """
+        with self.db:
+            self.db.execute(
+                """
+                INSERT INTO guest_replies
+                    (chat_id, viewer_id, message_id, reply_to_message_id,
+                     role, author, content, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id, viewer_id, message_id) DO UPDATE SET
+                    reply_to_message_id = COALESCE(
+                        excluded.reply_to_message_id, guest_replies.reply_to_message_id
+                    ),
+                    role = excluded.role,
+                    author = excluded.author,
+                    content = excluded.content
+                """,
+                (chat_id, viewer_id, message_id, reply_to_message_id,
+                 role, author, content, created_at),
+            )
+
+    def guest_thread(
+        self, chat_id: int, viewer_id: int, reply_to_message_id: int,
+    ) -> list[tuple[int, int | None, str, str, str, int]]:
+        """Read ancestors and all observed replies to the same root, without a hop cap."""
+        rows = self.db.execute(
+            """
+            WITH RECURSIVE ancestors(message_id) AS (
+                VALUES (?)
+                UNION
+                SELECT m.reply_to_message_id FROM guest_replies m
+                JOIN ancestors a ON m.message_id = a.message_id
+                WHERE m.chat_id = ?
+                  AND m.reply_to_message_id IS NOT NULL
+            ), thread(message_id) AS (
+                SELECT message_id FROM ancestors
+                UNION
+                SELECT m.message_id FROM guest_replies m
+                JOIN thread t ON m.reply_to_message_id = t.message_id
+                WHERE m.chat_id = ?
+            )
+            SELECT message_id, reply_to_message_id, role, author, content, created_at
+            FROM guest_replies
+            WHERE chat_id = ?
+              AND message_id IN (SELECT message_id FROM thread)
+            ORDER BY created_at, message_id
+            """,
+            (reply_to_message_id, chat_id, chat_id, chat_id),
+        ).fetchall()
+        return [
+            (int(i), int(p) if p is not None else None, str(r), str(a), str(c), int(t))
+            for i, p, r, a, c, t in rows
+        ]
 
     # --------------------------------------------------------------- messages
     def add_message(self, chat_id: int, role: str, content: str) -> int:
@@ -171,6 +291,7 @@ class Memory:
     def clear(self, chat_id: int) -> None:
         with self.db:
             self.db.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
+            self.db.execute("DELETE FROM guest_replies WHERE chat_id = ?", (chat_id,))
             self.db.execute(
                 "UPDATE chats SET summary = '', summary_updated = 0 WHERE chat_id = ?",
                 (chat_id,),
@@ -196,7 +317,7 @@ class Memory:
 
     def is_empty(self) -> bool:
         """Whether there is any user data worth preserving in this database."""
-        for table in ("messages", "archived_messages", "facts", "reminders"):
+        for table in ("messages", "archived_messages", "facts", "reminders", "guest_replies"):
             row = self.db.execute(f"SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)").fetchone()
             if row and row[0]:
                 return False

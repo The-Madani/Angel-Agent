@@ -118,6 +118,8 @@ class BotHandlers:
             quote=self._quote,
             rate_check=self._rate_check,
             maintenance=lambda: self._maintenance,
+            memory=memory,
+            compactor=compactor,
         )
         self.handled = 0
         tools.set_memory(memory)

@@ -8,7 +8,6 @@ import signal
 
 import uvloop
 from pyrogram import Client
-from pyrogram.handlers import GuestMessageHandler
 
 import config
 from backups import BackupError, BackupManager
@@ -107,7 +106,7 @@ async def main() -> None:
         me = await app.get_me()
         handlers = BotHandlers(app, memory, router, compactor, backups, me.username or "")
         handlers.register(app)
-        app.add_handler(GuestMessageHandler(handlers.on_guest_message))
+        handlers.guest_messages.register(app, handlers.on_guest_message)
         if not getattr(me, "supports_guest_queries", False):
             log.warning("Guest mode is not enabled in Telegram for this bot")
     except Exception:
