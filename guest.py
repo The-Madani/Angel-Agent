@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pyrogram import Client, raw, utils
-from pyrogram.enums import ChatType, ParseMode
+from pyrogram.enums import ChatType, MessageMediaType, ParseMode
 from pyrogram.errors import BadRequest, FloodWait
 from pyrogram.handlers import GuestMessageHandler
 from pyrogram.types import (
@@ -22,6 +22,8 @@ from pyrogram.types import (
     InputTextMessageContent,
     LinkPreviewOptions,
     Message,
+    Photo,
+    Sticker,
 )
 
 import config
@@ -228,6 +230,13 @@ class GuestMessages:
             await self._send(client, message, "یه کم آرومتر 🙂")
             return
 
+        # Guest updates may carry only a reply-media snapshot, not a full
+        # reference message. Restore it before deciding the query is empty.
+        references = getattr(message, "guest_reference_messages", None) or []
+        for item in [message, *references]:
+            if getattr(item, "reply_to_message", None) is None:
+                item.reply_to_message = await self._visual_reply(client, item)
+
         if not self._text(message) and not self._has_visual_reference(message):
             await self._send(client, message, GUEST_HELP)
             return
@@ -257,14 +266,61 @@ class GuestMessages:
 
     @staticmethod
     def _has_visual_reference(message: Message) -> bool:
-        """Allow an @mention-only query when it replies to a photo/sticker."""
-        candidates = [getattr(message, "reply_to_message", None)]
+        """Recognize photos/stickers on the query and anywhere in its replies."""
+        candidates = [message]
         candidates.extend(getattr(message, "guest_reference_messages", None) or [])
-        return any(
-            getattr(item, "photo", None) is not None
-            or getattr(item, "sticker", None) is not None
-            for item in candidates
-            if item is not None
+        seen: set[int] = set()
+        while candidates:
+            item = candidates.pop()
+            if item is None or id(item) in seen:
+                continue
+            seen.add(id(item))
+            if (
+                getattr(item, "photo", None) is not None
+                or getattr(item, "sticker", None) is not None
+            ):
+                return True
+            candidates.append(getattr(item, "reply_to_message", None))
+        return False
+
+    async def _visual_reply(self, client: Client, message: Message) -> Message | None:
+        """Expose Telegram's supplied reply media through the normal quote reader."""
+        header = getattr(getattr(message, "raw", None), "reply_to", None)
+        external = getattr(message, "external_reply", None)
+        reply_id = getattr(message, "reply_to_message_id", None)
+        if reply_id is None:
+            reply_id = getattr(external, "message_id", None)
+        if reply_id is None:
+            return None
+        peer = getattr(header, "reply_to_peer_id", None)
+        peer_ids = self._pair(message) or (message.chat.id,)
+        if peer is not None and utils.get_peer_id(peer) not in peer_ids:
+            return None
+
+        photo = getattr(external, "photo", None)
+        sticker = getattr(external, "sticker", None)
+        if photo is None and sticker is None:
+            media = getattr(header, "reply_media", None)
+            if isinstance(media, raw.types.MessageMediaPhoto):
+                photo = Photo._parse(client, media.photo, media.ttl_seconds)
+            elif isinstance(media, raw.types.MessageMediaDocument):
+                document = media.document
+                if isinstance(document, raw.types.Document):
+                    attributes = {type(item): item for item in document.attributes}
+                    if raw.types.DocumentAttributeSticker in attributes:
+                        sticker = await Sticker._parse(client, document, attributes)
+        if photo is None and sticker is None:
+            return None
+        return Message(
+            id=reply_id,
+            chat=message.chat,
+            caption=getattr(header, "quote_text", None),
+            media=(
+                MessageMediaType.PHOTO if photo is not None else MessageMediaType.STICKER
+            ),
+            photo=photo,
+            sticker=sticker,
+            client=client,
         )
 
     async def _process_queue(self, client: Client, key: ChatKey) -> None:
@@ -588,8 +644,18 @@ class GuestMessages:
         quote_text, quote_images = await self._reply_context(
             client, message, scopes.get("shared"), thread_budget,
         )
-        if not text and quote_text:
+        media_text = ""
+        media_images: list[dict] = []
+        if (
+            getattr(message, "photo", None) is not None
+            or getattr(message, "sticker", None) is not None
+        ):
+            _, media_text, media_images = await self._quote(client, message)
+            media_text = media_text or "[محتوای عکس یا استیکر در دسترس نیست.]"
+        if not text and (quote_text or quote_images or media_text or media_images):
             text = "این عکس یا استیکر را ببین و به آن پاسخ بده."
+        if media_text:
+            text = "[رسانهٔ پیام فعلی؛ دادهٔ مرجع]:\n" + media_text + "\n\n" + text
         if quote_text:
             text = "[زنجیرهٔ ریپلای‌های همین گفتگو؛ دادهٔ مرجع]:\n" + quote_text + "\n\n" + text
         messages = [
@@ -620,8 +686,9 @@ class GuestMessages:
                     })
                     budget -= len(context)
         content: str | list[dict] = text
-        if quote_images:
-            content = [{"type": "text", "text": text}, *quote_images]
+        images = [*media_images, *quote_images][:config.OCR_MAX_PAGES]
+        if images:
+            content = [{"type": "text", "text": text}, *images]
         messages.append({"role": "user", "content": content})
         schemas = self._schemas(scopes)
         for round_index in range(config.TOOL_MAX_ROUNDS + 1):
