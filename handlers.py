@@ -388,14 +388,24 @@ class BotHandlers:
             if raw is None:
                 return
             attachment.append(self._image_part(raw))
-            question = text or caption or "این عکس رو ببین و بگو چی توش هست."
+            if (text or "").strip():
+                question = text
+            elif (caption or "").strip():
+                question = "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). " + caption
+            else:
+                question = "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
             stored = f"[عکس] {question}"
             text = question
         elif sticker is not None:
             is_video = sticker.is_video
             is_animated = sticker.is_animated and not is_video
             sticker_context = self._sticker_context(sticker, animated=is_animated)
-            question = text or caption or "این استیکر رو ببین و بگو چی توشه."
+            if (text or "").strip():
+                question = text
+            elif (caption or "").strip():
+                question = "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). " + caption
+            else:
+                question = "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
 
             if is_animated:
                 text = (
