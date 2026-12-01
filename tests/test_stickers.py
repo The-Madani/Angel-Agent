@@ -32,7 +32,7 @@ def image_bytes(format: str = "WEBP") -> bytes:
     return buffer.getvalue()
 
 
-def incoming_message(message_id: int, *, sticker=None, text=None, caption=None, reply_to=None):
+def incoming_message(message_id: int, *, sticker=None, text=None, reply_to=None):
     return NS(
         id=message_id,
         chat=NS(id=11, type=ChatType.PRIVATE),
@@ -42,7 +42,7 @@ def incoming_message(message_id: int, *, sticker=None, text=None, caption=None, 
         sender_chat=None,
         via_bot=None,
         text=text,
-        caption=caption,
+        caption=None,
         document=None,
         photo=None,
         voice=None,
@@ -205,7 +205,7 @@ class StickerHandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_static_sticker_is_accepted_and_sent_as_jpeg(self) -> None:
         await self.handler.on_private_message(
-            self.client, incoming_message(1, caption="این چیه؟", sticker=self.sticker())
+            self.client, incoming_message(1, sticker=self.sticker())
         )
         await asyncio.wait_for(self.handler._tasks[11], timeout=2)
 
@@ -226,7 +226,7 @@ class StickerHandlerTests(unittest.IsolatedAsyncioTestCase):
     async def test_animated_sticker_uses_metadata_without_downloading(self) -> None:
         animated_sticker = self.sticker(is_animated=True, file_size=800)
         await self.handler.on_private_message(
-            self.client, incoming_message(1, caption="این چیه؟", sticker=animated_sticker)
+            self.client, incoming_message(1, sticker=animated_sticker)
         )
         await asyncio.wait_for(self.handler._tasks[11], timeout=2)
 
