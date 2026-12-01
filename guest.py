@@ -165,6 +165,13 @@ class GuestMessages:
                 except Exception as exc:
                     log.warning("guest answer failed (%s)", type(exc).__name__)
                     answer = GUEST_ERROR
+                if answer and answer != GUEST_ERROR and len(answer.encode("utf-16-le")) // 2 > GUEST_MESSAGE_LIMIT:
+                    try:
+                        answer = await asyncio.wait_for(
+                            self._summarize(answer), timeout=remaining
+                        )
+                    except Exception:
+                        pass
                 await self._send(client, message, answer)
         finally:
             async with self._queue_lock:
@@ -224,6 +231,30 @@ class GuestMessages:
                 return answer or GUEST_ERROR
             messages = await self._run_tools(messages, calls, answer)
         return GUEST_ERROR
+
+    async def _summarize(self, text: str) -> str:
+        """Summarize a too-long answer so it fits in one Telegram message."""
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "پاسخ زیر را به شکل کوتاه و خلاصه (حداکثر ۳۸۰۰ کاراکتر) "
+                    "بازنویسی کن. فقط محتوای اصلی را نگه دار؛ از تکرار و مقدمه پرهیز کن."
+                ),
+            },
+            {"role": "user", "content": text},
+        ]
+        chunks: list[str] = []
+        try:
+            async for kind, payload in self.router.stream(
+                messages, tools=None, max_tokens=min(config.MAX_TOKENS, 1024)
+            ):
+                if kind == "content":
+                    chunks.append(str(payload))
+        except Exception:
+            return text[:GUEST_MESSAGE_LIMIT - 100]
+        result = "".join(chunks).strip()
+        return result or text[:GUEST_MESSAGE_LIMIT - 100]
 
     @staticmethod
     async def _run_tools(messages: list[dict], calls: list[dict], answer: str) -> list[dict]:
