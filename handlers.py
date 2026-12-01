@@ -24,6 +24,7 @@ import files
 import tools
 from backups import BackupError, BackupManager
 from compactor import Compactor
+from guest import GuestMessages
 from memory import Memory
 from router import Router, RouterError
 from streamer import TelegramStreamer
@@ -111,11 +112,22 @@ class BotHandlers:
         self._restore_until: dict[tuple[int, int], float] = {}
         self._maintenance_lock = maintenance_lock or asyncio.Lock()
         self._maintenance = False
+        self.guest_messages = GuestMessages(
+            router,
+            username,
+            quote=self._quote,
+            rate_check=self._rate_check,
+            maintenance=lambda: self._maintenance,
+        )
         self.handled = 0
         tools.set_memory(memory)
 
     def register(self, app: Client) -> None:
         app.add_handler(MessageHandler(self.on_private_message, filters.private))
+
+    async def on_guest_message(self, client: Client, message: Message) -> None:
+        """Handle Kurigram guest messages through the guest-only transport."""
+        await self.guest_messages.on_message(client, message)
 
     # ------------------------------------------------------------------ filter
     async def on_private_message(self, client: Client, message: Message) -> None:
@@ -937,6 +949,7 @@ class BotHandlers:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await self.guest_messages.cancel_pending()
 
     # ----------------------------------------------------------------- commands
     async def _command(self, client: Client, message: Message, text: str) -> None:
