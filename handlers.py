@@ -384,6 +384,9 @@ class BotHandlers:
             text = f"فایل «{name}» رو فرستادم. {question}\n\n--- محتوای فایل ---\n{body}"
             stored = self._history_excerpt(text)
         elif message.photo is not None:
+            if not (text or "").strip() and not (caption or "").strip():
+                await self._reply(message, "👍")
+                return
             raw = await self._photo_bytes(client, message)
             if raw is None:
                 return
@@ -392,6 +395,9 @@ class BotHandlers:
             stored = f"[عکس] {question}"
             text = question
         elif sticker is not None:
+            if not (text or "").strip() and not (caption or "").strip():
+                await self._reply(message, "👍")
+                return
             is_video = sticker.is_video
             is_animated = sticker.is_animated and not is_video
             sticker_context = self._sticker_context(sticker, animated=is_animated)
