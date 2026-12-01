@@ -30,6 +30,10 @@ GUEST_TOOL_NAMES = frozenset({"read_link", "web_search", "get_time"})
 GUEST_QUEUE_LIMIT = 16
 GUEST_RESPONSE_TIMEOUT = 30.0
 GUEST_SEND_TIMEOUT = 8.0
+GUEST_MESSAGE_LIMIT = 4096
+GUEST_TRUNCATION_NOTICE = (
+    "\n\n⚠️ پاسخ طولانی بود؛ ادامهٔ آن به‌دلیل محدودیت یک پیام ارسال نشد."
+)
 GUEST_ERROR = "⚠️ الان نشد جواب بدم. دوباره صدایم کن."
 GUEST_HELP = "سلام! سؤالت رو کنار نام ربات بنویس."
 GUEST_SYSTEM_PROMPT = (
@@ -74,6 +78,7 @@ class GuestMessages:
         )
         self._queues: dict[ChatKey, deque[tuple[float, Message]]] = {}
         self._tasks: dict[ChatKey, asyncio.Task] = {}
+        self._queue_lock = asyncio.Lock()
         self._seen: set[str] = set()
         self._seen_order: deque[str] = deque()
 
@@ -115,14 +120,16 @@ class GuestMessages:
         # Guest peer IDs can overlap private bot chat IDs. Never use the private
         # queue, history, facts, reminders, or chat commands for these messages.
         key = (str(message.chat.type), message.chat.id)
-        queue = self._queues.setdefault(key, deque())
-        if len(queue) >= GUEST_QUEUE_LIMIT:
+        async with self._queue_lock:
+            queue = self._queues.setdefault(key, deque())
+            full = len(queue) >= GUEST_QUEUE_LIMIT
+            if not full:
+                queue.append((time.monotonic(), message))
+                task = self._tasks.get(key)
+                if task is None or task.done():
+                    self._tasks[key] = asyncio.create_task(self._process_queue(client, key))
+        if full:
             await self._send(client, message, "⏳ چند سؤال در صف است؛ کمی بعد بفرست.")
-            return
-        queue.append((time.monotonic(), message))
-        task = self._tasks.get(key)
-        if task is None or task.done():
-            self._tasks[key] = asyncio.create_task(self._process_queue(client, key))
 
     def _text(self, message: Message) -> str:
         text = str(message.text or message.caption or "").strip()
@@ -131,14 +138,20 @@ class GuestMessages:
         return text
 
     async def _process_queue(self, client: Client, key: ChatKey) -> None:
-        queue = self._queues[key]
+        worker = asyncio.current_task()
         try:
             # Collect a short burst without occupying Pyrogram's update workers.
             # Each query still gets its own answer; combining query IDs would
             # otherwise leave some callers unanswered or duplicate responses.
             await asyncio.sleep(min(config.MESSAGE_DEBOUNCE_SECONDS, 1.0))
-            while queue:
-                received_at, message = queue.popleft()
+            while True:
+                async with self._queue_lock:
+                    if self._tasks.get(key) is not worker:
+                        return
+                    queue = self._queues.get(key)
+                    if not queue:
+                        break
+                    received_at, message = queue.popleft()
                 remaining = GUEST_RESPONSE_TIMEOUT - (time.monotonic() - received_at)
                 if remaining <= 0:
                     await self._send(client, message, GUEST_ERROR)
@@ -154,9 +167,17 @@ class GuestMessages:
                     answer = GUEST_ERROR
                 await self._send(client, message, answer)
         finally:
-            if self._tasks.get(key) is asyncio.current_task():
-                self._tasks.pop(key, None)
-                self._queues.pop(key, None)
+            async with self._queue_lock:
+                if self._tasks.get(key) is worker:
+                    # Intake may have appended after the empty-queue check.
+                    # Hand pending queries to a replacement before retiring.
+                    if self._queues.get(key):
+                        self._tasks[key] = asyncio.create_task(
+                            self._process_queue(client, key)
+                        )
+                    else:
+                        self._tasks.pop(key, None)
+                        self._queues.pop(key, None)
 
     async def _answer(self, client: Client, message: Message) -> str:
         text = self._text(message)
@@ -241,10 +262,11 @@ class GuestMessages:
 
     @staticmethod
     async def _send(client: Client, message: Message, text: str) -> None:
-        parts = split_parts(text.strip() or GUEST_ERROR, limit=3800)
-        rendered = parts[0]
-        if len(parts) > 1:
-            rendered += "\n\n[… پاسخ برای یک پیام کوتاه شد]"
+        rendered = text.strip() or GUEST_ERROR
+        if len(rendered.encode("utf-16-le")) // 2 > GUEST_MESSAGE_LIMIT:
+            rendered = split_parts(
+                rendered, limit=GUEST_MESSAGE_LIMIT
+            )[0].rstrip()
         result = InlineQueryResultArticle(
             title="پاسخ Angel Agent",
             input_message_content=InputTextMessageContent(
@@ -266,10 +288,11 @@ class GuestMessages:
             log.warning("could not answer guest query (%s)", type(exc).__name__)
 
     async def cancel_pending(self) -> None:
-        tasks = list(self._tasks.values())
-        self._tasks.clear()
-        self._queues.clear()
-        for task in tasks:
-            task.cancel()
+        async with self._queue_lock:
+            tasks = list(self._tasks.values())
+            self._tasks.clear()
+            self._queues.clear()
+            for task in tasks:
+                task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
