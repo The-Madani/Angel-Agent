@@ -374,7 +374,13 @@ class Memory:
             """,
             (chat_id,),
         ).fetchone()
-        keys = ("requests", "prompt_tokens", "completion_tokens", "reasoning_tokens", "last_latency_ms")
+        keys = (
+            "requests",
+            "prompt_tokens",
+            "completion_tokens",
+            "reasoning_tokens",
+            "last_latency_ms",
+        )
         if not row:
             return dict.fromkeys(keys, 0)
         return dict(zip(keys, (int(v or 0) for v in row)))
@@ -465,7 +471,12 @@ class Memory:
     def due_reminders(self, limit: int = 20) -> list[tuple[int, int, str]]:
         now = int(time.time())
         rows = self.db.execute(
-            "SELECT id, chat_id, text FROM reminders WHERE sent = 0 AND due_at <= ? ORDER BY due_at ASC LIMIT ?",
+            """
+            SELECT id, chat_id, text FROM reminders
+            WHERE sent = 0 AND due_at <= ?
+            ORDER BY due_at ASC
+            LIMIT ?
+            """,
             (now, limit),
         ).fetchall()
         return [(int(i), int(c), str(t)) for i, c, t in rows]
@@ -514,7 +525,9 @@ class Memory:
         return cur.rowcount > 0
 
     # ------------------------------------------------------------------ search
-    def search_archive(self, chat_id: int, query: str, limit: int = 20) -> list[tuple[str, str, int]]:
+    def search_archive(
+        self, chat_id: int, query: str, limit: int = 20
+    ) -> list[tuple[str, str, int]]:
         """Search both active and archived messages (the whole history)."""
         query = query.strip()[:200]
         escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

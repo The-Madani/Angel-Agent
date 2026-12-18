@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import io
 import html
+import io
 import mimetypes
 import re
 import subprocess
@@ -120,7 +120,12 @@ def _xlsx(path: Path) -> str:
         if "xl/sharedStrings.xml" in archive.namelist():
             xml = archive.read("xl/sharedStrings.xml").decode("utf-8", "ignore")
             for si in re.findall(r"<si>(.*?)</si>", xml, re.S):
-                shared.append("".join(_unescape(t) for t in re.findall(r"<t[^>]*>(.*?)</t>", si, re.S)))
+                shared.append(
+                    "".join(
+                        _unescape(t)
+                        for t in re.findall(r"<t[^>]*>(.*?)</t>", si, re.S)
+                    )
+                )
 
         sheets = sorted(
             name for name in archive.namelist()

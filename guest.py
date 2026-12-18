@@ -808,9 +808,7 @@ class GuestMessages:
     def _render(text: str) -> str:
         rendered = text.strip() or GUEST_ERROR
         if len(rendered.encode("utf-16-le")) // 2 > GUEST_MESSAGE_LIMIT:
-            rendered = split_parts(
-                rendered, limit=GUEST_MESSAGE_LIMIT
-            )[0].rstrip()
+            rendered = split_parts(rendered, limit=GUEST_MESSAGE_LIMIT)[0].rstrip()
         return rendered
 
     @staticmethod

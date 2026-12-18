@@ -78,7 +78,11 @@ class Router:
         name = Path(filename or path.name).name
         content_type = mime_type.split(";", 1)[0].strip().lower()
         if not content_type.startswith("audio/"):
-            content_type = mimetypes.guess_type(name)[0] or content_type or "application/octet-stream"
+            content_type = (
+                mimetypes.guess_type(name)[0]
+                or content_type
+                or "application/octet-stream"
+            )
         if content_type == "video/webm":
             content_type = "audio/webm"
         timeout = aiohttp.ClientTimeout(
@@ -107,21 +111,29 @@ class Router:
                         if resp.status != 200:
                             # Provider error bodies may contain request data;
                             # only expose the status code in logs and replies.
-                            raise RouterError(f"تبدیل صدا انجام نشد (کد {resp.status}). دوباره امتحان کن.")
+                            raise RouterError(
+                                f"تبدیل صدا انجام نشد (کد {resp.status}). دوباره امتحان کن."
+                            )
                         try:
                             data = await resp.json(content_type=None)
                         except (ValueError, UnicodeDecodeError) as exc:
-                            raise RouterError("پاسخ سرویس تبدیل صدا معتبر نبود. دوباره امتحان کن.") from exc
+                            raise RouterError(
+                                "پاسخ سرویس تبدیل صدا معتبر نبود. دوباره امتحان کن."
+                            ) from exc
             except asyncio.CancelledError:
                 raise
             except asyncio.TimeoutError as exc:
-                raise RouterError("تبدیل صدا طول کشید؛ دوباره امتحان کن یا ویس کوتاه‌تری بفرست.") from exc
+                raise RouterError(
+                    "تبدیل صدا طول کشید؛ دوباره امتحان کن یا ویس کوتاه‌تری بفرست."
+                ) from exc
             except (aiohttp.ClientError, OSError) as exc:
                 raise RouterError("اتصال به سرویس تبدیل صدا نشد. دوباره امتحان کن.") from exc
 
         text = data.get("text") if isinstance(data, dict) else None
         if not isinstance(text, str) or not text.strip():
-            raise RouterError("گفتار قابل تشخیصی در این صدا پیدا نشد؛ واضح‌تر ضبط کن و دوباره بفرست.")
+            raise RouterError(
+                "گفتار قابل تشخیصی در این صدا پیدا نشد؛ واضح‌تر ضبط کن و دوباره بفرست."
+            )
         return text.strip()
 
     # ------------------------------------------------------------------ stream
@@ -190,7 +202,11 @@ class Router:
                             idx = tc.get("index", 0)
                             acc = tool_calls_acc.setdefault(
                                 idx,
-                                {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                                {
+                                    "id": "",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
                             )
                             if tc.get("id"):
                                 acc["id"] = tc["id"]

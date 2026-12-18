@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import math
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -186,6 +186,7 @@ RESTORE_ON_START = os.environ.get("RESTORE_ON_START", "").lower() in ("1", "true
 
 
 def validate() -> None:
-    missing = [name for name, value in (("BOT_TOKEN", BOT_TOKEN), ("ROUTER_API_KEY", ROUTER_API_KEY)) if not value]
+    required = (("BOT_TOKEN", BOT_TOKEN), ("ROUTER_API_KEY", ROUTER_API_KEY))
+    missing = [name for name, value in required if not value]
     if missing:
         raise SystemExit(f"Missing required env values: {', '.join(missing)}")

@@ -286,13 +286,16 @@ class BotHandlers:
                 except Exception:
                     pass
             raise
+
     def _queue_worker_done(self, chat_id: int, task: asyncio.Task) -> None:
         lock = self._queue_locks.get(chat_id)
         if lock is None:
             lock = self._queue_locks.setdefault(chat_id, asyncio.Lock())
         asyncio.ensure_future(self._queue_worker_done_locked(chat_id, task, lock))
 
-    async def _queue_worker_done_locked(self, chat_id: int, task: asyncio.Task, lock: asyncio.Lock) -> None:
+    async def _queue_worker_done_locked(
+        self, chat_id: int, task: asyncio.Task, lock: asyncio.Lock
+    ) -> None:
         async with lock:
             if self._tasks.get(chat_id) is not task:
                 return
@@ -405,9 +408,14 @@ class BotHandlers:
             if (text or "").strip():
                 question = text
             elif (caption or "").strip():
-                question = "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). " + caption
+                question = (
+                    "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). "
+                    + caption
+                )
             else:
-                question = "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
+                question = (
+                    "به این عکس واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
+                )
             stored = f"[عکس] {question}"
             text = question
         elif sticker is not None:
@@ -417,9 +425,14 @@ class BotHandlers:
             if (text or "").strip():
                 question = text
             elif (caption or "").strip():
-                question = "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). " + caption
+                question = (
+                    "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده). "
+                    + caption
+                )
             else:
-                question = "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
+                question = (
+                    "به این استیکر واکنش نشون بده (هر جور دوست داری پاسخ بده، توضیح محتوا نده)."
+                )
 
             if is_animated:
                 text = (
@@ -467,7 +480,11 @@ class BotHandlers:
 
         if self._audio_media(quoted) is not None:
             transcript = await self._audio_text(client, quoted, report=False)
-            content = f"[متن ویس/صدا]\n{transcript}" if transcript else "[متن این صدا قابل دریافت نبود]"
+            content = (
+                f"[متن ویس/صدا]\n{transcript}"
+                if transcript
+                else "[متن این صدا قابل دریافت نبود]"
+            )
             body = (body + "\n\n" if body else "") + content
         elif quoted.document is not None:
             parsed = await self._document(client, quoted, report=False)
@@ -506,7 +523,10 @@ class BotHandlers:
         size = _media_file_size(document)
         if size > files.MAX_FILE_BYTES:
             if report:
-                await self._reply(message, "⚠️ فایل بزرگ‌تر از ۲۰ مگابایته و تلگرام اجازهٔ دانلودش رو نمی‌ده.")
+                await self._reply(
+                    message,
+                    "⚠️ فایل بزرگ‌تر از ۲۰ مگابایته و تلگرام اجازهٔ دانلودش رو نمی‌ده.",
+                )
             return None
 
         try:
@@ -562,7 +582,9 @@ class BotHandlers:
         if media is not None:
             return media
         document = message.document
-        if document is not None and files.is_audio(document.file_name or "", document.mime_type or ""):
+        if document is not None and files.is_audio(
+            document.file_name or "", document.mime_type or ""
+        ):
             return document
         return None
 
@@ -577,7 +599,10 @@ class BotHandlers:
         try:
             if _media_file_size(media) > config.AUDIO_MAX_BYTES:
                 limit_mb = config.AUDIO_MAX_BYTES / (1024 * 1024)
-                raise files.FileError(f"حجم فایل صوتی بیشتر از {limit_mb:g} مگابایت است؛ فایل کوتاه‌تری بفرست.")
+                raise files.FileError(
+                    f"حجم فایل صوتی بیشتر از {limit_mb:g} مگابایت است؛ "
+                    "فایل کوتاه‌تری بفرست."
+                )
             mime_type = media.mime_type or ""
             suffix = mimetypes.guess_extension(mime_type) or ".ogg"
             name = self._safe_name(getattr(media, "file_name", None) or f"audio{suffix}")
@@ -903,7 +928,9 @@ class BotHandlers:
                 messages.append({"role": "user", "content": attachment})
         return messages
 
-    async def _run_tools(self, messages: list[dict], calls: list[dict], chat_id: int = 0) -> list[dict]:
+    async def _run_tools(
+        self, messages: list[dict], calls: list[dict], chat_id: int = 0
+    ) -> list[dict]:
         """Run the tool calls the model asked for and append their results."""
         assistant: dict = {"role": "assistant", "content": None, "tool_calls": []}
         for index, call in enumerate(calls):
@@ -920,7 +947,13 @@ class BotHandlers:
             )
 
         out = [*messages, assistant]
-        result_limit = max(1_000, min(TOOL_RESULT_MAX, config.CONTEXT_MAX_CHARS // max(2, len(calls) * 2)))
+        result_limit = max(
+            1_000,
+            min(
+                TOOL_RESULT_MAX,
+                config.CONTEXT_MAX_CHARS // max(2, len(calls) * 2),
+            ),
+        )
         for call in assistant["tool_calls"]:
             fn = call["function"]
             result = await tools.call(fn["name"], fn["arguments"], chat_id=chat_id)

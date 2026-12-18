@@ -80,17 +80,30 @@ class TranscriptionTests(unittest.IsolatedAsyncioTestCase):
         text = await self.router.transcribe(self.audio, filename="voice.ogg", mime_type="audio/ogg")
         self.assertEqual(text, self.response["text"])
         request = self.requests[0]
-        self.assertTrue(request["headers"]["Content-Type"].startswith("multipart/form-data; boundary="))
+        self.assertTrue(
+            request["headers"]["Content-Type"].startswith(
+                "multipart/form-data; boundary="
+            )
+        )
         self.assertEqual(request["headers"]["Authorization"], "Bearer test-key")
         self.assertEqual(request["headers"]["Accept"], "application/json")
         self.assertEqual(request["model"], "gemini/gemini-2.5-flash")
         self.assertEqual(request["file"], self.audio.read_bytes())
-        self.assertEqual((request["filename"], request["mime_type"]), ("voice.ogg", "audio/ogg"))
-        events = [event async for event in self.router.stream([{"role": "user", "content": "سلام"}])]
+        self.assertEqual(
+            (request["filename"], request["mime_type"]), ("voice.ogg", "audio/ogg")
+        )
+        events = [
+            event
+            async for event in self.router.stream(
+                [{"role": "user", "content": "سلام"}]
+            )
+        ]
         self.assertIn(("content", "سلام"), events)
 
     async def test_document_mime_type_is_inferred_from_audio_extension(self) -> None:
-        await self.router.transcribe(self.audio, filename="recording.mp3", mime_type="application/octet-stream")
+        await self.router.transcribe(
+            self.audio, filename="recording.mp3", mime_type="application/octet-stream"
+        )
         self.assertEqual(self.requests[0]["mime_type"], "audio/mpeg")
 
     async def test_provider_error_and_invalid_or_empty_transcripts(self) -> None:
@@ -273,7 +286,9 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         self.router.transcribe.side_effect = transcribe
-        task = asyncio.create_task(self.handler._respond(self.client, message(voice=self.voice), "", ""))
+        task = asyncio.create_task(
+            self.handler._respond(self.client, message(voice=self.voice), "", "")
+        )
         await asyncio.wait_for(started.wait(), timeout=1)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):

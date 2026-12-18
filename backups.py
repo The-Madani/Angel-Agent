@@ -169,7 +169,14 @@ class BackupManager:
             if not tag.startswith(TAG_PREFIX):
                 continue
             assets = release.get("assets") or []
-            asset = next((a for a in assets if str(a.get("name", "")).endswith(ASSET_SUFFIX)), None)
+            asset = next(
+                (
+                    a
+                    for a in assets
+                    if str(a.get("name", "")).endswith(ASSET_SUFFIX)
+                ),
+                None,
+            )
             if not asset:
                 continue
             result.append(
@@ -252,7 +259,11 @@ class BackupManager:
             if not tag.startswith(TAG_PREFIX):
                 continue
             asset = next(
-                (a for a in release.get("assets") or [] if str(a.get("name", "")).endswith(ASSET_SUFFIX)),
+                (
+                    a
+                    for a in release.get("assets") or []
+                    if str(a.get("name", "")).endswith(ASSET_SUFFIX)
+                ),
                 None,
             )
             if not asset:

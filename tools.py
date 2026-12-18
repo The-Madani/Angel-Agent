@@ -186,9 +186,10 @@ def _pdf(raw: bytes) -> str:
 
 
 async def _wikipedia(host: str, title: str) -> str:
-    from urllib.parse import quote
-
-    api = f"https://{host}/w/api.php?action=query&prop=extracts&explaintext=1&redirects=1&titles={quote(title)}&format=json"
+    api = (
+        f"https://{host}/w/api.php?action=query&prop=extracts&explaintext=1"
+        f"&redirects=1&titles={quote(title)}&format=json"
+    )
     headers = {"User-Agent": USER_AGENT}
     timeout = aiohttp.ClientTimeout(total=TIMEOUT, connect=10)
     try:
@@ -214,7 +215,9 @@ async def read_link(url: str) -> str:
     url = normalize_url(url)
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if (host == "wikipedia.org" or host.endswith(".wikipedia.org")) and parsed.path.startswith("/wiki/"):
+    if (host == "wikipedia.org" or host.endswith(".wikipedia.org")) and parsed.path.startswith(
+        "/wiki/"
+    ):
         title = unquote(parsed.path[len("/wiki/"):]).replace("_", " ")
         if title:
             await _assert_public_host(host)
@@ -242,7 +245,12 @@ async def read_link(url: str) -> str:
                     final = str(resp.url)
                     final_url = urlparse(final)
                     await _assert_public_host(final_url.hostname or "")
-                    content_type = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                    content_type = (
+                        (resp.headers.get("Content-Type") or "")
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
                     if resp.status >= 400:
                         raise ToolError(f"سایت جواب نداد (کد {resp.status}).")
                     raw = await resp.content.read(MAX_URL_BYTES + 1)
@@ -272,7 +280,10 @@ async def read_link(url: str) -> str:
 
     if not is_pdf:
         text = _decode(raw, content_type)
-        if content_type in ("text/html", "application/xhtml+xml", "") or "<html" in text[:400].lower():
+        if (
+            content_type in ("text/html", "application/xhtml+xml", "")
+            or "<html" in text[:400].lower()
+        ):
             title_match = re.search(r"<title[^>]*>(.*?)</title>", text, re.S | re.I)
             if title_match:
                 title = re.sub(r"\s+", " ", title_match.group(1)).strip()
@@ -341,7 +352,6 @@ async def web_search(query: str) -> str:
     if not valid:
         raise ToolError("نتیجهٔ قابل استفاده‌ای پیدا نشد.")
     return "\n".join(lines)
-
 
 
 # ------------------------------------------------------------------------ time
@@ -457,7 +467,10 @@ SCHEMAS: list[dict] = [
                     },
                     "iso_time": {
                         "type": "string",
-                        "description": "زمان اولین نوبت به صورت ISO؛ بدون timezone یعنی تهران (2030-01-01T09:00)",
+                        "description": (
+                            "زمان اولین نوبت به صورت ISO؛ بدون timezone یعنی تهران "
+                            "(2030-01-01T09:00)"
+                        ),
                     },
                     "repeat": {
                         "type": "string",
@@ -468,7 +481,10 @@ SCHEMAS: list[dict] = [
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 525600,
-                        "description": "فقط برای repeat=interval: فاصلهٔ تکرار به دقیقه (مثلاً هر ۲ ساعت = ۱۲۰، هر ۳ روز = ۴۳۲۰)",
+                        "description": (
+                            "فقط برای repeat=interval: فاصلهٔ تکرار به دقیقه "
+                            "(مثلاً هر ۲ ساعت = ۱۲۰، هر ۳ روز = ۴۳۲۰)"
+                        ),
                     },
                 },
                 "required": ["text"],
@@ -479,7 +495,10 @@ SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "list_reminders",
-            "description": "یادآورهای فعال همین کاربر، شماره، زمان نوبت بعد و دورهٔ تکرارشان را نشان می‌دهد.",
+            "description": (
+                "یادآورهای فعال همین کاربر، شماره، زمان نوبت بعد و دورهٔ تکرارشان "
+                "را نشان می‌دهد."
+            ),
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -494,7 +513,11 @@ SCHEMAS: list[dict] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "reminder_id": {"type": "integer", "minimum": 1, "description": "شمارهٔ یادآور از list_reminders"}
+                    "reminder_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "شمارهٔ یادآور از list_reminders",
+                    }
                 },
                 "required": ["reminder_id"],
             },
@@ -518,6 +541,7 @@ SCHEMAS: list[dict] = [
         },
     },
 ]
+
 
 async def call(name: str, arguments: str, chat_id: int = 0) -> str:
     """Run one tool call and return its text result (never raises)."""
@@ -694,7 +718,10 @@ async def set_reminder(chat_id: int, data: dict) -> str:
     except (ValueError, OverflowError, OSError):
         return "خطا: زمان یادآور خارج از محدودهٔ معتبر است."
     rid = _MEMORY.add_reminder(chat_id, text, due, repeat_minutes=period)
-    return f"یادآور #{rid} تنظیم شد: «{text[:80]}» — {_repeat_label(period)}؛ نوبت بعد: {when} (تهران)"
+    return (
+        f"یادآور #{rid} تنظیم شد: «{text[:80]}» — {_repeat_label(period)}؛ "
+        f"نوبت بعد: {when} (تهران)"
+    )
 
 
 def _repeat_label(minutes: int) -> str:

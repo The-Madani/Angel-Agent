@@ -177,7 +177,10 @@ class ReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(delivered), 2)
         self.assertEqual(self.memory.list_reminders(11), [(routine, "آب", now + 3500, 60)])
         self.assertEqual(self.memory.list_reminders(22), [(failed, "ناموفق", now - 5, 1440)])
-        self.assertEqual(self.memory.db.execute("SELECT sent FROM reminders WHERE id = ?", (once,)).fetchone()[0], 1)
+        sent = self.memory.db.execute(
+            "SELECT sent FROM reminders WHERE id = ?", (once,)
+        ).fetchone()[0]
+        self.assertEqual(sent, 1)
 
 
 if __name__ == "__main__":
